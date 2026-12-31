@@ -592,6 +592,7 @@ class ElasticEPScalingExecutor:
                 eplb_model_state.expert_load_pass_buffer,
                 eplb_model_state.logical_to_physical_map,
                 eplb_model_state.logical_replica_count,
+                eplb_model_state.preferred_physical_map,
             )
             eplb_state._propagate_shared_tensors(
                 model, eplb_model_state.num_unpadded_tokens_tensors

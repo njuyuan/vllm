@@ -20,8 +20,14 @@ from vllm.distributed.eplb.eplb_state import (
     _compute_eplb_load_stats,  # pyright: ignore[reportPrivateUsage]
     compute_logical_maps,
 )
-from vllm.distributed.eplb.policy import EplbStats, Lpt2dEplbPolicy, PhasedEplbStats
+from vllm.distributed.eplb.policy import (
+    EplbStats,
+    Lpt2dEplbPolicy,
+    PhasedEplbStats,
+    ZeppEplbPolicy,
+)
 from vllm.distributed.eplb.policy.default import DefaultEplbPolicy
+from vllm.distributed.eplb.policy.zepp import locality_physical_ids
 from vllm.distributed.eplb.policy_process import (
     EplbPolicyProcess,
     EplbPolicyProcessError,
@@ -1004,3 +1010,32 @@ def test_lpt_2d_placement_invariants_under_skewed_workloads(
         phy2log = policy.rebalance_experts(stats)
         assert phy2log.shape == (num_layers, num_replicas)
         _check_placement(phy2log, num_experts, num_gpus)
+
+
+def test_zepp_places_hot_expert_replicas_on_distinct_nodes():
+    """A skewed expert is replicated, and those replicas land on both nodes."""
+    weight = torch.tensor([[80, 2, 2, 2, 2, 2, 2, 2]], dtype=torch.int64)
+    phy2log = ZeppEplbPolicy().rebalance_experts(EplbStats(weight, 16, 1, 2, 8))
+    assert phy2log.shape == (1, 16)
+    assert set(phy2log[0].tolist()) == set(range(8))
+    hosts = [rank for rank in range(8) if 0 in phy2log[0, rank * 2 : rank * 2 + 2]]
+    assert len(hosts) >= 2
+    assert {rank // 4 for rank in hosts} == {0, 1}
+    again = ZeppEplbPolicy()
+    first = again.rebalance_experts(EplbStats(weight, 16, 1, 2, 8))
+    second = again.rebalance_experts(EplbStats(weight, 16, 1, 2, 8), first)
+    assert second.shape == first.shape
+    assert set(second[0].tolist()) == set(range(8))
+
+
+def test_zepp_locality_prefers_a_replica_on_the_same_node():
+    """Rank 0 routes a hosted expert locally and a remote-only expert on-node."""
+    mapping = torch.tensor([[0, 1, 2, 3, 4, 5, 0, 6]])
+    preferred = locality_physical_ids(mapping, 0, 4, 2, 7)
+    assert int(preferred[0, 0]) == 0
+    assert int(preferred[0, 1]) == 1
+    rank1 = locality_physical_ids(mapping, 1, 4, 2, 7)
+    assert int(rank1[0, 2]) == 2
+    assert int(rank1[0, 0]) == 0
+    # Expert 4 lives on rank 2, the other node, so rank 1 hashes.
+    assert int(rank1[0, 4]) == -1

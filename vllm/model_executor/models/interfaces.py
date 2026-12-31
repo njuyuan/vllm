@@ -1147,6 +1147,7 @@ class MixtureOfExperts(Protocol):
         expert_load_view: Tensor,
         logical_to_physical_map: Tensor,
         logical_replica_count: Tensor,
+        preferred_physical_map: Tensor | None = None,
     ) -> None:
         """Register the EPLB state in the MoE model.
 
@@ -1162,6 +1163,8 @@ class MixtureOfExperts(Protocol):
             expert_load_view: A view of the expert load metrics tensor.
             logical_to_physical_map: Mapping from logical to physical experts.
             logical_replica_count: Count of replicas for each logical expert.
+            preferred_physical_map: Optional per-rank physical replica for each
+                logical expert. None keeps the replica hash.
 
         """
         self.expert_weights = []
@@ -1179,6 +1182,7 @@ class MixtureOfExperts(Protocol):
                 expert_load_view=expert_load_view,
                 logical_to_physical_map=logical_to_physical_map,
                 logical_replica_count=logical_replica_count,
+                preferred_physical_map=preferred_physical_map,
             )
 
     def update_physical_experts_metadata(

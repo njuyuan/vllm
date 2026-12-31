@@ -87,12 +87,14 @@ def _eplb_place_experts_kernel(
     num_physical,
     record_enabled,
     num_unpadded_tokens,
+    preferred_physical,
     shared_expert_id,
     TOPK: tl.constexpr,
     TOPK_P2: tl.constexpr,
     ROUTED_PER_RANK: tl.constexpr,
     FUSE_SHARED: tl.constexpr,
     BLOCK_M: tl.constexpr,
+    LOCALITY: tl.constexpr,
 ):
     """EPLB replica mapping and load recording, plus the shared-expert route
     of `_append_shared_expert_kernel` when `FUSE_SHARED`, in one launch."""
@@ -116,6 +118,8 @@ def _eplb_place_experts_kernel(
         num_physical,
         record_enabled,
         num_unpadded_tokens,
+        preferred_physical,
+        LOCALITY,
     )
     if FUSE_SHARED:
         p = tl.where(p >= 0, p + p // ROUTED_PER_RANK, p)
@@ -518,12 +522,14 @@ class DeepseekV4AiterMegaMoEExperts(nn.Module):
         expert_load_view: torch.Tensor,
         logical_to_physical_map: torch.Tensor,
         logical_replica_count: torch.Tensor,
+        preferred_physical_map: torch.Tensor | None = None,
     ) -> None:
         self.eplb_state.set_layer_state(
             moe_layer_idx,
             expert_load_view,
             logical_to_physical_map,
             logical_replica_count,
+            preferred_physical_map,
         )
 
     def get_expert_weights(self) -> list[torch.Tensor]:
@@ -591,12 +597,14 @@ class DeepseekV4AiterMegaMoEExperts(nn.Module):
                 state.expert_load_view.numel(),
                 state.should_record_tensor,
                 None if unpadded is None else unpadded[dbo_current_ubatch_id()],
+                state.preferred_physical,
                 self.shared_expert_id,
                 TOPK=self.routed_top_k,
                 TOPK_P2=triton.next_power_of_2(self.routed_top_k),
                 ROUTED_PER_RANK=self.num_routed_local_experts,
                 FUSE_SHARED=int(self.fuse_shared_expert),
                 BLOCK_M=block_m,
+                LOCALITY=state.preferred_physical is not None,
             )
         return out_weights, out_ids
 

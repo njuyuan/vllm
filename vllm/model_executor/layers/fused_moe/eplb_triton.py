@@ -18,11 +18,14 @@ def eplb_map_and_record(
     num_physical,
     record_enabled,
     num_unpadded_tokens,
+    preferred_physical=None,
+    LOCALITY: tl.constexpr = False,
 ):
     """Map logical expert ids to physical replicas and record expert load.
 
     `token_idx` broadcasts against `logical_ids`; masked-off or
-    out-of-range ids map to -1.
+    out-of-range ids map to -1. With `LOCALITY`, a non-negative entry in
+    `preferred_physical` replaces the replica hash for that expert.
     """
     valid = mask & (logical_ids >= 0) & (logical_ids < num_logical)
     safe_ids = tl.where(valid, logical_ids, 0)
@@ -35,6 +38,9 @@ def eplb_map_and_record(
         mask=valid,
         other=-1,
     )
+    if LOCALITY:
+        preferred = tl.load(preferred_physical + safe_ids, mask=valid, other=-1)
+        physical_ids = tl.where(preferred >= 0, preferred, physical_ids)
 
     record = (
         (tl.load(record_enabled) != 0)
