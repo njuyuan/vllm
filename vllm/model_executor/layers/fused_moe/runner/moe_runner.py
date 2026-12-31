@@ -1118,6 +1118,7 @@ class MoERunner(MoERunnerInterface):
         expert_load_view: torch.Tensor,
         logical_to_physical_map: torch.Tensor,
         logical_replica_count: torch.Tensor,
+        preferred_physical_map: torch.Tensor | None = None,
     ) -> None:
         """Register the EPLB state in this layer.
 
@@ -1130,4 +1131,5 @@ class MoERunner(MoERunnerInterface):
                 expert_load_view,
                 logical_to_physical_map,
                 logical_replica_count,
+                preferred_physical_map,
             )

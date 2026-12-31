@@ -75,7 +75,7 @@ ParallelGroupSizes = dict[ParallelGroup, PositiveInt]
 ExpertPlacementStrategy = Literal["linear", "round_robin"]
 DistributedExecutorBackend = Literal["ray", "mp", "uni", "external_launcher"]
 DataParallelBackend = Literal["ray", "mp"]
-EPLBPolicyOption = Literal["default", "lpt_2d"]
+EPLBPolicyOption = Literal["default", "lpt_2d", "zepp"]
 DCPCommBackend = Literal["ag_rs", "a2a", "flashinfer_a2a_fused"]
 DBOSchedule = Literal["dispatch-combine-overlap", "all-reduce-overlap"]
 EPLBCommunicatorBackend = Literal[
@@ -257,7 +257,9 @@ class EPLBConfig:
     ("default" on built-in platforms). Validated by the platform. "lpt_2d"
     balances the expert load of decode steps and of prefill-carrying steps as
     two objectives and, once a layer is close to balanced, moves only a few
-    replicas per rearrangement.
+    replicas per rearrangement. "zepp" places replicas of a hot expert on
+    distinct nodes and routes a token to a replica on its own rank or node
+    when the committed placement has one.
     """
 
     communicator: EPLBCommunicatorBackend | str | None = None

@@ -838,6 +838,7 @@ class Mistral5ForCausalLM(
         expert_load_view: torch.Tensor,
         logical_to_physical_map: torch.Tensor,
         logical_replica_count: torch.Tensor,
+        preferred_physical_map: torch.Tensor | None = None,
     ) -> None:
         self.expert_weights = []
         for layer_idx, layer in enumerate(self.moe_layers):
@@ -852,6 +853,7 @@ class Mistral5ForCausalLM(
                 expert_load_view=expert_load_view,
                 logical_to_physical_map=logical_to_physical_map,
                 logical_replica_count=logical_replica_count,
+                preferred_physical_map=preferred_physical_map,
             )
 
     def update_physical_experts_metadata(
@@ -993,9 +995,13 @@ class Mistral5ForConditionalGeneration(
         expert_load_view: torch.Tensor,
         logical_to_physical_map: torch.Tensor,
         logical_replica_count: torch.Tensor,
+        preferred_physical_map: torch.Tensor | None = None,
     ) -> None:
         self.language_model.set_eplb_state(
-            expert_load_view, logical_to_physical_map, logical_replica_count
+            expert_load_view,
+            logical_to_physical_map,
+            logical_replica_count,
+            preferred_physical_map,
         )
         self._sync_moe_metadata_from_language_model()
 

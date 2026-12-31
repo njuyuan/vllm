@@ -27,12 +27,14 @@ if current_platform.is_cuda_alike() or current_platform.is_xpu():
         out_ptr,
         record_enabled_ptr,
         num_unpadded_tokens_ptr,
+        preferred_physical_ptr,
         num_logical_experts,
         map_slots,
         out_size,
         numel,
         num_active_experts,
         BLOCK_SIZE: tl.constexpr,
+        LOCALITY: tl.constexpr,
     ):
         pid = tl.program_id(0)
         offs = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
@@ -63,6 +65,8 @@ if current_platform.is_cuda_alike() or current_platform.is_xpu():
             out_size,
             record_enabled_ptr,
             num_unpadded_tokens_ptr,
+            preferred_physical_ptr,
+            LOCALITY,
         )
         tl.store(out_ids_ptr + offs, physical_id, mask=mask)
 
@@ -73,6 +77,7 @@ if current_platform.is_cuda_alike() or current_platform.is_xpu():
         expert_load_view: torch.Tensor,
         record_enabled: torch.Tensor,
         num_unpadded_tokens: torch.Tensor | None,
+        preferred_physical: torch.Tensor | None = None,
     ) -> torch.Tensor:
         topk_ids_in = topk_ids.contiguous().to(dtype=torch.int32)
         numel = topk_ids_in.numel()
@@ -82,6 +87,7 @@ if current_platform.is_cuda_alike() or current_platform.is_xpu():
         out_flat = torch.empty((numel,), device=topk_ids.device, dtype=topk_ids.dtype)
         grid = lambda meta: (triton.cdiv(numel, meta["BLOCK_SIZE"]),)
         assert expert_load_view.is_contiguous()
+        locality = preferred_physical is not None
         _eplb_map_and_record_i32_kernel[grid](
             topk_ids_in,
             logical_replica_count.contiguous(),
@@ -90,12 +96,14 @@ if current_platform.is_cuda_alike() or current_platform.is_xpu():
             expert_load_view,
             record_enabled,
             num_unpadded_tokens,
+            None if preferred_physical is None else preferred_physical.contiguous(),
             logical_replica_count.shape[0],
             logical_to_physical_map.shape[1],
             expert_load_view.shape[0],
             numel,
             num_active_experts,
             BLOCK_SIZE=256,
+            LOCALITY=locality,
         )
         return out_flat.reshape(topk_ids.shape)
 
@@ -106,6 +114,7 @@ if current_platform.is_cuda_alike() or current_platform.is_xpu():
         logical_replica_count: torch.Tensor,
         record_enabled: torch.Tensor,
         num_unpadded_tokens: torch.Tensor | None = None,
+        preferred_physical: torch.Tensor | None = None,
     ) -> torch.Tensor:
         # Fused triton implementation: mapping + optional recording in one kernel.
         return _eplb_map_and_record_triton(
@@ -115,6 +124,7 @@ if current_platform.is_cuda_alike() or current_platform.is_xpu():
             expert_load_view=expert_load_view,
             record_enabled=record_enabled,
             num_unpadded_tokens=num_unpadded_tokens,
+            preferred_physical=preferred_physical,
         )
 else:
 
@@ -125,7 +135,9 @@ else:
         logical_replica_count: torch.Tensor,
         record_enabled: torch.Tensor,
         num_unpadded_tokens: torch.Tensor | None = None,
+        preferred_physical: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        del preferred_physical
         return topk_ids
 
 
@@ -206,6 +218,7 @@ class BaseRouter(FusedMoERouter):
                 num_unpadded_tokens=eplb_state.num_unpadded_tokens_tensors[
                     dbo_current_ubatch_id()
                 ],
+                preferred_physical=eplb_state.preferred_physical,
             )
         return topk_ids
 

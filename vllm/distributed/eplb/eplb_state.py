@@ -55,6 +55,7 @@ from .async_worker import start_async_worker
 from .eplb_communicator import EplbCommunicator, create_eplb_communicator
 from .eplb_utils import CpuGpuEvent
 from .policy import EPLB_POLICIES, AbstractEplbPolicy, EplbStats, PhasedEplbStats
+from .policy.zepp import locality_physical_ids
 from .policy_process import EplbPolicyProcess
 from .rebalance_execute import (
     AsyncEplbLayerResult,
@@ -292,6 +293,12 @@ class EplbModelState:
     pointers remain stable across CUDA-graph replays.  The router kernel
     indexes this list with `dbo_current_ubatch_id()`.
     """
+    preferred_physical_map: torch.Tensor | None = None
+    """
+    Zepp routing preference, `[num_moe_layers, num_logical_experts]`.
+    A non-negative entry is the physical replica this rank sends that expert
+    to. `-1` keeps the replica hash. None when the policy is not `zepp`.
+    """
 
     def _commit_eplb_maps_for_layer(
         self,
@@ -329,6 +336,7 @@ class EplbModelState:
         if PIN_MEMORY:
             src = src.pin_memory()
         dst.copy_(src, non_blocking=True)
+        self._commit_preferred_physical(new_physical_to_logical_map, layer)
 
     def _commit_eplb_maps(
         self,
@@ -366,6 +374,33 @@ class EplbModelState:
         if PIN_MEMORY:
             src = src.pin_memory()
         dst.copy_(src, non_blocking=True)
+        self._commit_preferred_physical(new_physical_to_logical_map, None)
+
+    def _commit_preferred_physical(
+        self,
+        physical_to_logical_map: torch.Tensor,
+        layer: int | None,
+    ) -> None:
+        if self.preferred_physical_map is None:
+            return
+        ep_group = get_ep_group()
+        num_ranks = ep_group.world_size
+        num_nodes = get_node_count()
+        if num_ranks % num_nodes:
+            num_nodes = 1
+        preferred = locality_physical_ids(
+            physical_to_logical_map,
+            ep_group.rank_in_group,
+            num_ranks,
+            num_ranks // num_nodes,
+            self.preferred_physical_map.shape[1],
+        )
+        dst = (
+            self.preferred_physical_map
+            if layer is None
+            else self.preferred_physical_map[layer]
+        )
+        dst.copy_(preferred.to(device=dst.device, dtype=dst.dtype), non_blocking=True)
 
     def _move_to_workspace(
         self,
@@ -706,10 +741,19 @@ class EplbState:
             for _ in range(num_ubatches)
         ]
 
+        preferred_physical_map = None
+        if self.parallel_config.eplb_config.policy == "zepp":
+            preferred_physical_map = torch.full(
+                (model.num_moe_layers, model.num_logical_experts),
+                -1,
+                dtype=logical_to_physical_map.dtype,
+                device=self.device,
+            )
         model.set_eplb_state(
             expert_load_pass_buffer,
             logical_to_physical_map,
             logical_replica_count,
+            preferred_physical_map,
         )
         self._propagate_shared_tensors(model, num_unpadded_tokens_tensors)
 
@@ -759,7 +803,9 @@ class EplbState:
             device_index=self.device_index,
             communicator=communicator,
             num_unpadded_tokens_tensors=num_unpadded_tokens_tensors,
+            preferred_physical_map=preferred_physical_map,
         )
+        model_state._commit_preferred_physical(physical_to_logical_map, None)
         self.model_states[hash_config_cached(model_config)] = model_state
 
     def prepare_forward(
@@ -1514,6 +1560,9 @@ class EplbState:
         model_state.expert_load_window = torch.nn.functional.pad(
             model_state.expert_load_window, (0, pad_size)
         )
+        model_state._commit_preferred_physical(
+            model_state.physical_to_logical_map, None
+        )
 
     def create_communicator(
         self, model_config: ModelConfig, group_coordinator: GroupCoordinator
@@ -1542,6 +1591,7 @@ class EplbLayerState:
     expert_load_view: torch.Tensor | None = None
     logical_to_physical_map: torch.Tensor | None = None
     logical_replica_count: torch.Tensor | None = None
+    preferred_physical: torch.Tensor | None = None
     should_record_tensor: torch.Tensor | None = None
     """
     Shared scalar bool tensor controlling whether to accumulate expert load
@@ -1565,10 +1615,16 @@ class EplbLayerState:
         expert_load_view: torch.Tensor,
         logical_to_physical_map: torch.Tensor,
         logical_replica_count: torch.Tensor,
+        preferred_physical_map: torch.Tensor | None = None,
     ) -> None:
         self.expert_load_view = expert_load_view[moe_layer_idx]
         self.logical_to_physical_map = logical_to_physical_map[moe_layer_idx]
         self.logical_replica_count = logical_replica_count[moe_layer_idx]
+        self.preferred_physical = (
+            None
+            if preferred_physical_map is None
+            else preferred_physical_map[moe_layer_idx]
+        )
 
 
 def _node_count_with_rank_mapping(
